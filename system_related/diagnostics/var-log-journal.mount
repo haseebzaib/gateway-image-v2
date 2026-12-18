@@ -1,0 +1,17 @@
+# Persistent journal lives on /persistent so it survives future A/B OTA slot
+# switches, like the rest of MetaCrust's data.
+[Unit]
+Description=MetaCrust persistent journal
+DefaultDependencies=no
+RequiresMountsFor=/persistent/metacrust/log
+ConditionPathIsDirectory=/persistent/metacrust/log/journal
+Before=local-fs.target systemd-journal-flush.service
+
+[Mount]
+What=/persistent/metacrust/log/journal
+Where=/var/log/journal
+Type=none
+Options=bind
+
+[Install]
+WantedBy=local-fs.target

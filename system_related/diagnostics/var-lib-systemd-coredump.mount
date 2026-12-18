@@ -1,0 +1,16 @@
+# Crash dumps live on /persistent alongside the journal.
+[Unit]
+Description=MetaCrust persistent crash dumps
+DefaultDependencies=no
+RequiresMountsFor=/persistent/metacrust/log
+ConditionPathIsDirectory=/persistent/metacrust/log/coredump
+Before=local-fs.target
+
+[Mount]
+What=/persistent/metacrust/log/coredump
+Where=/var/lib/systemd/coredump
+Type=none
+Options=bind
+
+[Install]
+WantedBy=local-fs.target

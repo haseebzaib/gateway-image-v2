@@ -17,6 +17,7 @@ layer:
   grow_rootfs: metacrust-grow-rootfs
   network: metacrust-network-runtime
   services: metacrust-services
+  diagnostics: metacrust-diagnostics
   remote: metacrust-remote-access
 
 locale:

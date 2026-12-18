@@ -1,0 +1,141 @@
+#!/bin/bash
+# metacrust-diagnostics — crash and health evidence for field investigation.
+#
+#   metacrust-diagnostics status            JSON summary: service restarts and last
+#                                           exit, recent crash dumps, boot history,
+#                                           watchdog and journal state
+#   metacrust-diagnostics bundle [OUTDIR]   tar.gz of logs and system state; prints
+#                                           the archive path on stdout
+#
+# Used by gateway_hub (System > Diagnostics) and directly over SSH. Read-only
+# apart from writing the archive. Configuration files are NOT included, since
+# they hold Wi-Fi keys, forwarding credentials and similar secrets.
+set -uo pipefail
+
+SERVICES=(metacrust-core metacrust-hub gateway-network-apply gateway-network-monitor)
+DEFAULT_OUTDIR="/opt/metacrust/log/diagnostics"
+KEEP_BUNDLES=5
+
+json_service() {
+  local unit="$1"
+  systemctl show "${unit}.service" \
+    -p ActiveState -p SubState -p Result -p NRestarts \
+    -p ExecMainStatus -p ExecMainCode -p ActiveEnterTimestamp -p InactiveEnterTimestamp \
+    2>/dev/null | jq -R -s --arg unit "${unit}" '
+      split("\n") | map(select(length > 0) | capture("^(?<key>[^=]+)=(?<value>.*)$")) | from_entries as $s
+      | {
+          unit: $unit,
+          active: ($s.ActiveState // "unknown"),
+          sub: ($s.SubState // ""),
+          result: ($s.Result // ""),
+          restarts: (($s.NRestarts // "0") | tonumber? // 0),
+          last_exit_status: (($s.ExecMainStatus // "") | tonumber? // null),
+          active_since: ($s.ActiveEnterTimestamp // ""),
+          last_stopped: ($s.InactiveEnterTimestamp // "")
+        }'
+}
+
+cmd_status() {
+  local services="[]" unit
+  for unit in "${SERVICES[@]}"; do
+    services="$(jq -c --argjson s "$(json_service "${unit}")" '. + [$s]' <<<"${services}")"
+  done
+
+  local coredumps="[]"
+  if command -v coredumpctl >/dev/null 2>&1; then
+    coredumps="$(coredumpctl list --json=short --no-pager 2>/dev/null \
+      | jq -c '[.[] | {time: (.time / 1000 | floor), pid, exe, signal: .sig, present: (.corefile == "present")}] | sort_by(-.time) | .[:20]' 2>/dev/null)"
+    [ -n "${coredumps}" ] || coredumps="[]"
+  fi
+
+  local boots="[]"
+  boots="$(journalctl --list-boots --json=short --no-pager 2>/dev/null \
+    | jq -c '[.[] | {index, boot_id, first: (.first_entry / 1000 | floor), last: (.last_entry / 1000 | floor)}] | sort_by(-.first) | .[:10]' 2>/dev/null)"
+  [ -n "${boots}" ] || boots="[]"
+
+  local journal_usage
+  journal_usage="$(journalctl --disk-usage 2>/dev/null | grep -oE '[0-9.]+[KMGT]?B?' | head -n1)"
+
+  local hw_watchdog=false
+  [ -e /dev/watchdog0 ] && hw_watchdog=true
+
+  local throttled=""
+  command -v vcgencmd >/dev/null 2>&1 && throttled="$(vcgencmd get_throttled 2>/dev/null | cut -d= -f2)"
+
+  jq -n \
+    --argjson services "${services}" \
+    --argjson coredumps "${coredumps}" \
+    --argjson boots "${boots}" \
+    --arg journal_usage "${journal_usage:-}" \
+    --arg journal_persistent "$([ -d /var/log/journal ] && echo true || echo false)" \
+    --argjson hw_watchdog "${hw_watchdog}" \
+    --arg runtime_watchdog "$(systemctl show -p RuntimeWatchdogUSec --value 2>/dev/null)" \
+    --arg throttled "${throttled}" \
+    --arg uptime "$(cut -d' ' -f1 /proc/uptime 2>/dev/null)" \
+    '{
+      ok: true,
+      services: $services,
+      coredumps: $coredumps,
+      boots: $boots,
+      journal: {persistent: ($journal_persistent == "true"), usage: $journal_usage},
+      watchdog: {hardware: $hw_watchdog, runtime: $runtime_watchdog},
+      throttled: $throttled,
+      uptime_s: ($uptime | tonumber? // null)
+    }'
+}
+
+# run NAME CMD... : capture one command's output into the bundle, never failing the bundle.
+run() {
+  local name="$1"; shift
+  { echo "\$ $*"; timeout 30s "$@" 2>&1; echo "[exit $?]"; } >"${WORK}/${name}.txt"
+}
+
+cmd_bundle() {
+  local outdir="${1:-${DEFAULT_OUTDIR}}"
+  install -d -m 0750 "${outdir}" || { echo "cannot create ${outdir}" >&2; exit 1; }
+
+  local stamp host name
+  stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  host="$(hostname 2>/dev/null || echo gateway)"
+  name="metacrust-diag-${host}-${stamp}"
+  WORK="$(mktemp -d)"
+  trap 'rm -rf "${WORK}"' EXIT
+  mkdir -p "${WORK}/${name}"
+  local root="${WORK}"
+  WORK="${root}/${name}"
+
+  cmd_status >"${WORK}/status.json" 2>&1
+
+  run system-info        sh -c 'uname -a; echo; cat /etc/os-release; echo; uptime; echo; cat /proc/device-tree/model 2>/dev/null; echo'
+  run binaries           sh -c 'ls -l /opt/metacrust/gateway_core/; sha256sum /opt/metacrust/gateway_core/gateway-core 2>/dev/null'
+  run services           systemctl status --no-pager --lines=0 "${SERVICES[@]/%/.service}"
+  run failed-units       systemctl --failed --no-pager
+  run boots              journalctl --list-boots --no-pager
+  run core-log           journalctl -b 0 -u metacrust-core --no-pager -n 5000
+  run hub-log            journalctl -b 0 -u metacrust-hub --no-pager -n 5000
+  run network-log        journalctl -b 0 -u gateway-network-apply -u gateway-network-monitor --no-pager -n 2000
+  run errors-7d          journalctl -p warning -S -7d --no-pager -n 5000
+  run previous-boot      journalctl -b -1 --no-pager -n 3000
+  run kernel-this-boot   journalctl -k -b 0 --no-pager -n 2000
+  run kernel-prev-boot   journalctl -k -b -1 --no-pager -n 2000
+  run coredumps          coredumpctl list --no-pager
+  run coredump-latest-core coredumpctl info --no-pager /opt/metacrust/gateway_core/gateway-core
+  run power              sh -c 'vcgencmd get_throttled; vcgencmd measure_volts; vcgencmd measure_temp'
+  run resources          sh -c 'free -m; echo; df -h; echo; ls -la /persistent/metacrust/data 2>/dev/null'
+  run network-state      sh -c 'ip -brief addr; echo; ip route; echo; cat /opt/metacrust/state/network/state.json 2>/dev/null'
+  run journal-usage      journalctl --disk-usage
+
+  tar -C "${root}" -czf "${outdir}/${name}.tar.gz" "${name}" || { echo "archive failed" >&2; exit 1; }
+  chmod 0640 "${outdir}/${name}.tar.gz"
+
+  # Bounded: keep only the newest few bundles.
+  ls -1t "${outdir}"/metacrust-diag-*.tar.gz 2>/dev/null | tail -n +$((KEEP_BUNDLES + 1)) | xargs -r rm -f
+
+  echo "${outdir}/${name}.tar.gz"
+}
+
+case "${1:-}" in
+  status) cmd_status ;;
+  bundle) shift; cmd_bundle "$@" ;;
+  *) echo "usage: $0 {status|bundle [OUTDIR]}" >&2; exit 2 ;;
+esac

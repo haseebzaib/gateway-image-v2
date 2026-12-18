@@ -3,10 +3,22 @@ Description=MetaCrust C++ gateway core
 After=metacrust-layout.service metacrust-hub.service network-online.target
 Wants=metacrust-layout.service metacrust-hub.service network-online.target
 ConditionFileIsExecutable=/opt/metacrust/gateway_core/gateway-core
+# Never give up restarting: a field unit has nobody to run "systemctl start".
+StartLimitIntervalSec=0
 
 [Service]
-Type=simple
+# gateway_core reports READY=1 once its threads are up, then pets the watchdog
+# only while every worker thread is making progress. A hung thread stops the
+# petting; systemd then kills it with SIGABRT (core dump kept for gdb, see
+# metacrust-diagnostics) and restarts it.
+Type=notify
+NotifyAccess=main
+WatchdogSec=30
+TimeoutStartSec=30
 ExecStart=/opt/metacrust/gateway_core/gateway-core
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=metacrust-core
 Restart=always
 RestartSec=5
 

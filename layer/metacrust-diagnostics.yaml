@@ -1,0 +1,27 @@
+# METABEGIN
+# X-Env-Layer-Name: metacrust-diagnostics
+# X-Env-Layer-Category: metacrust
+# X-Env-Layer-Desc: Field crash evidence: persistent journal, core dumps, hardware watchdog, diagnostics bundle
+# X-Env-Layer-Requires: metacrust-layout
+# METAEND
+---
+mmdebstrap:
+  packages:
+    - systemd-coredump
+  customize-hooks:
+    - |-
+      set -eu
+      # Log and crash-dump storage on /persistent (bind-mounted over the
+      # standard paths so journalctl/coredumpctl work unchanged).
+      install -d -m 0755 "$1/persistent/metacrust/log"
+      chroot "$1" install -d -m 2755 -o root -g systemd-journal /persistent/metacrust/log/journal
+      install -d -m 0755 "$1/persistent/metacrust/log/coredump"
+      install -d -m 0750 "$1/persistent/metacrust/log/diagnostics"
+      install -d -m 0755 "$1/var/log/journal" "$1/var/lib/systemd/coredump"
+      install -D -m 0644 "$SRCROOT/system_related/diagnostics/var-log-journal.mount" "$1/etc/systemd/system/var-log-journal.mount"
+      install -D -m 0644 "$SRCROOT/system_related/diagnostics/var-lib-systemd-coredump.mount" "$1/etc/systemd/system/var-lib-systemd-coredump.mount"
+      install -D -m 0644 "$SRCROOT/system_related/diagnostics/50-metacrust-journald.conf" "$1/etc/systemd/journald.conf.d/50-metacrust.conf"
+      install -D -m 0644 "$SRCROOT/system_related/diagnostics/50-metacrust-coredump.conf" "$1/etc/systemd/coredump.conf.d/50-metacrust.conf"
+      install -D -m 0644 "$SRCROOT/system_related/diagnostics/50-metacrust-watchdog.conf" "$1/etc/systemd/system.conf.d/50-metacrust-watchdog.conf"
+      install -D -m 0755 "$SRCROOT/system_related/diagnostics/metacrust-diagnostics" "$1/opt/metacrust/scripts/metacrust-diagnostics"
+    - $BDEBSTRAP_HOOKS/enable-units "$1" var-log-journal.mount var-lib-systemd-coredump.mount

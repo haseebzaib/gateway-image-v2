@@ -3,6 +3,14 @@
 # X-Env-Layer-Category: metacrust
 # X-Env-Layer-Desc: MetaCrust gateway_core (built from source) and gateway_hub (copied) runtime services
 # X-Env-Layer-Requires: metacrust-layout,metacrust-network-runtime
+#
+# X-Env-VarPrefix: metacrust_services
+#
+# X-Env-Var-core_binary:
+# X-Env-Var-core_binary-Desc: Absolute path to a prebuilt gateway_core executable for the target image.
+# X-Env-Var-core_binary-Required: n
+# X-Env-Var-core_binary-Valid: string-or-empty
+# X-Env-Var-core_binary-Set: n
 # METAEND
 ---
 mmdebstrap:
